@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block content %}<h1 class="h3">출고 내역</h1><table class="table"><tr><th>출고번호</th><th>기관</th><th>출고일</th><th>품목 수</th></tr>{% for s in shipments %}<tr><td>{{ s.shipment_number }}</td><td>{{ s.organization }}</td><td>{{ s.shipped_at }}</td><td>{{ s.items.count }}</td></tr>{% endfor %}</table>{% endblock %}

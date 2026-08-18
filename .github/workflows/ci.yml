@@ -1,0 +1,22 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_DB: udi_test, POSTGRES_USER: udi, POSTGRES_PASSWORD: udi}
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U udi" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://udi:udi@localhost:5432/udi_test
+      SECRET_KEY: ci-only-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -e ".[dev]"
+      - run: python manage.py check --deploy
+        env: {DEBUG: "false", ALLOWED_HOSTS: localhost}
+      - run: pytest
