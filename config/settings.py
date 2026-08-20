@@ -10,7 +10,7 @@ ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 INSTALLED_APPS = [
  "django.contrib.admin","django.contrib.auth","django.contrib.contenttypes","django.contrib.sessions",
  "django.contrib.messages","django.contrib.staticfiles","rest_framework","django_filters","drf_spectacular","axes",
- "apps.accounts","apps.devices","apps.organizations","apps.shipments","apps.recalls","apps.audits","apps.reports",
+ "apps.accounts","apps.devices","apps.organizations","apps.shipments","apps.recalls","apps.audits","apps.reports","apps.pms.apps.PmsConfig",
 ]
 MIDDLEWARE = [
  "django.middleware.security.SecurityMiddleware","whitenoise.middleware.WhiteNoiseMiddleware",
@@ -39,6 +39,16 @@ LOGIN_REDIRECT_URL="dashboard"; LOGOUT_REDIRECT_URL="login"
 AXES_FAILURE_LIMIT=5; AXES_COOLOFF_TIME=1; AXES_RESET_ON_SUCCESS=True
 FILE_UPLOAD_MAX_MEMORY_SIZE=env("MAX_UPLOAD_MB")*1024*1024
 CELERY_BROKER_URL=env("REDIS_URL", default="redis://localhost:6379/0"); CELERY_RESULT_BACKEND=CELERY_BROKER_URL
+MRI_API_URL=env("MRI_API_URL", default="")
+MRI_API_KEY=env("MRI_API_KEY", default="")
+ENVIRONMENT=env("ENVIRONMENT", default="development")
+IS_PRODUCTION=ENVIRONMENT.lower()=="production"
 REST_FRAMEWORK={"DEFAULT_AUTHENTICATION_CLASSES":["rest_framework.authentication.SessionAuthentication","rest_framework.authentication.BasicAuthentication"],"DEFAULT_PERMISSION_CLASSES":["rest_framework.permissions.IsAuthenticated"],"DEFAULT_FILTER_BACKENDS":["django_filters.rest_framework.DjangoFilterBackend","rest_framework.filters.SearchFilter","rest_framework.filters.OrderingFilter"],"DEFAULT_PAGINATION_CLASS":"rest_framework.pagination.PageNumberPagination","PAGE_SIZE":25,"DEFAULT_SCHEMA_CLASS":"drf_spectacular.openapi.AutoSchema","EXCEPTION_HANDLER":"config.exceptions.api_exception_handler"}
-SPECTACULAR_SETTINGS={"TITLE":"UDI Recall API","VERSION":"1.0.0","DESCRIPTION":"의료기기 추적 및 리콜 대응 API"}
+SPECTACULAR_SETTINGS={"TITLE":"Medical AI PMS/CAPA API","VERSION":"2.0.0","DESCRIPTION":"UDI 추적, 의료 AI 이상사례, PMS 및 CAPA 대응 API"}
 SECURE_CONTENT_TYPE_NOSNIFF=True; X_FRAME_OPTIONS="DENY"; CSRF_COOKIE_HTTPONLY=True; SESSION_COOKIE_HTTPONLY=True
+SECURE_HSTS_SECONDS=31536000 if IS_PRODUCTION else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS=IS_PRODUCTION
+SECURE_HSTS_PRELOAD=IS_PRODUCTION
+SECURE_SSL_REDIRECT=IS_PRODUCTION
+SESSION_COOKIE_SECURE=IS_PRODUCTION
+CSRF_COOKIE_SECURE=IS_PRODUCTION

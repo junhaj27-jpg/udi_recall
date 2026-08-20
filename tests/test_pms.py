@@ -1,0 +1,97 @@
+from datetime import timedelta
+import pytest
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError
+from django.utils import timezone
+from apps.accounts.models import User
+from apps.audits.models import AuditLog
+from apps.pms.models import AIAnalysisResult,CAPA,CAPAApproval,CaseAttachment,IncidentCase,Investigation,PMSReport,RiskAssessment
+from apps.pms.reports import generate_pms_reports
+from apps.pms.services import decide_capa,request_capa_review,transition_case
+
+@pytest.fixture
+def pms_data(data):
+    analyst=User.objects.create_user("analyst",password="SamplePass!23",role="ANALYST")
+    case=IncidentCase.objects.create(occurred_at=timezone.now()-timedelta(days=2),received_at=timezone.now()-timedelta(days=1),device=data["d"],lot=data["lot"],serial=data["serial"],description="가상 이상사례",patient_pseudonym="PSEUDO-001",created_by=data["staff"])
+    return {**data,"analyst":analyst,"case":case}
+
+@pytest.mark.django_db
+def test_case_number_is_automatic_and_unique(pms_data):
+    first=pms_data["case"]
+    second=IncidentCase.objects.create(occurred_at=timezone.now(),device=pms_data["d"],description="두 번째",patient_pseudonym="PSEUDO-002",created_by=pms_data["staff"])
+    assert first.case_number.startswith("PMS-") and first.case_number!=second.case_number
+    with pytest.raises(IntegrityError):IncidentCase.objects.create(case_number=first.case_number,occurred_at=timezone.now(),device=pms_data["d"],description="중복",patient_pseudonym="PSEUDO-003",created_by=pms_data["staff"])
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("severity,probability,score,grade",[(1,1,1,"LOW"),(3,2,6,"MEDIUM"),(4,4,16,"HIGH"),(5,5,25,"CRITICAL")])
+def test_risk_score_and_grade(pms_data,severity,probability,score,grade):
+    risk=RiskAssessment.objects.create(case=pms_data["case"],severity=severity,probability=probability,rationale="근거",assessed_by=pms_data["qa"])
+    assert (risk.score,risk.grade)==(score,grade)
+
+@pytest.mark.django_db
+def test_invalid_case_transition_and_incomplete_investigation(pms_data):
+    case=pms_data["case"]
+    with pytest.raises(ValidationError):transition_case(case.pk,"CAPA",pms_data["qa"])
+    case.status="INVESTIGATION";case.save(update_fields=["status"])
+    Investigation.objects.create(case=case,investigator=pms_data["analyst"],investigation_detail="조사 중",root_cause="",method="FIVE_WHY")
+    with pytest.raises(ValidationError):transition_case(case.pk,"CAPA",pms_data["qa"])
+
+@pytest.mark.django_db
+def test_capa_review_requires_investigation(pms_data):
+    capa=CAPA.objects.create(case=pms_data["case"],action_type="CORRECTIVE",assignee=pms_data["analyst"],due_date=timezone.localdate()+timedelta(days=3),action_detail="조치",created_by=pms_data["qa"])
+    with pytest.raises(ValidationError):request_capa_review(capa.pk,pms_data["qa"])
+
+@pytest.mark.django_db
+def test_author_cannot_approve_and_rejection_reason_required(pms_data):
+    case=pms_data["case"]
+    Investigation.objects.create(case=case,investigator=pms_data["analyst"],investigation_detail="완료",root_cause="원인",method="FIVE_WHY",completed_at=timezone.now())
+    capa=CAPA.objects.create(case=case,action_type="PREVENTIVE",assignee=pms_data["analyst"],due_date=timezone.localdate()+timedelta(days=3),action_detail="조치",created_by=pms_data["qa"])
+    request_capa_review(capa.pk,pms_data["qa"])
+    with pytest.raises(ValidationError):decide_capa(capa.pk,pms_data["qa"],True,"본인 승인")
+    with pytest.raises(ValidationError):decide_capa(capa.pk,pms_data["admin"],False,"")
+    rejected=decide_capa(capa.pk,pms_data["admin"],False,"효과성 근거 보완 필요")
+    assert rejected.status=="REJECTED" and rejected.rejection_reason
+
+@pytest.mark.django_db
+def test_high_risk_case_needs_admin_approval_to_close(pms_data):
+    case=pms_data["case"];case.status="REPORTED";case.save(update_fields=["status"])
+    RiskAssessment.objects.create(case=case,severity=5,probability=4,rationale="고위험",assessed_by=pms_data["qa"])
+    with pytest.raises(ValidationError):transition_case(case.pk,"CLOSED",pms_data["qa"])
+    capa=CAPA.objects.create(case=case,action_type="CORRECTIVE",assignee=pms_data["analyst"],due_date=timezone.localdate(),action_detail="조치",status="APPROVED",created_by=pms_data["qa"])
+    CAPAApproval.objects.create(capa=capa,decision="APPROVE",approver=pms_data["admin"],comment="종료 가능")
+    assert transition_case(case.pk,"CLOSED",pms_data["admin"]).status=="CLOSED"
+
+@pytest.mark.django_db
+def test_capa_overdue(pms_data):
+    capa=CAPA.objects.create(case=pms_data["case"],action_type="CORRECTIVE",assignee=pms_data["analyst"],due_date=timezone.localdate()-timedelta(days=1),action_detail="지연",created_by=pms_data["qa"])
+    assert capa.is_overdue
+    capa.status="COMPLETED";capa.completed_at=timezone.now();assert not capa.is_overdue
+
+@pytest.mark.django_db
+def test_report_version_preserved_and_audited(pms_data,settings):
+    settings.MEDIA_ROOT=settings.BASE_DIR/"media"/"test"
+    first=generate_pms_reports(pms_data["case"].pk,pms_data["qa"])
+    second=generate_pms_reports(pms_data["case"].pk,pms_data["qa"])
+    assert [r.version for r in first]==[1,1] and [r.version for r in second]==[2,2]
+    assert PMSReport.objects.filter(case=pms_data["case"]).count()==4
+    assert AuditLog.objects.filter(resource_type="PMSReport",action="GENERATE").count()==2
+
+@pytest.mark.django_db
+def test_attachment_extension_and_mime(pms_data):
+    invalid=CaseAttachment(case=pms_data["case"],file=SimpleUploadedFile("evidence.exe",b"x",content_type="application/octet-stream"),uploaded_by=pms_data["qa"])
+    with pytest.raises(ValidationError):invalid.full_clean()
+    wrong_mime=CaseAttachment(case=pms_data["case"],file=SimpleUploadedFile("evidence.pdf",b"x",content_type="application/x-msdownload"),uploaded_by=pms_data["qa"])
+    with pytest.raises(ValidationError):wrong_mime.full_clean()
+
+@pytest.mark.django_db
+def test_pms_api_permissions_and_validation(client,pms_data):
+    client.force_login(pms_data["staff"])
+    assert client.get("/api/pms/cases/").status_code==200
+    assert client.post("/api/pms/ai-results/",{}).status_code==403
+    client.force_login(pms_data["analyst"])
+    payload={"case":pms_data["case"].pk,"model_name":"MRI-Net","model_version":"1.0","executed_at":timezone.now().isoformat(),"input_data_type":"MRI","prediction":{"class":"change"},"confidence":"0.9100","status":"SUCCEEDED"}
+    response=client.post("/api/pms/ai-results/",payload,content_type="application/json")
+    assert response.status_code==201
+    bad={**payload,"model_version":"1.1","confidence":"1.5000"}
+    assert client.post("/api/pms/ai-results/",bad,content_type="application/json").status_code==400
