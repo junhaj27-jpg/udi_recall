@@ -147,6 +147,7 @@ class Investigation(models.Model):
 
     case = models.OneToOneField(IncidentCase, on_delete=models.CASCADE, related_name="investigation")
     investigator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="investigations")
+    due_date = models.DateField(default=timezone.localdate)
     investigation_detail = models.TextField()
     root_cause = models.TextField()
     method = models.CharField(max_length=20, choices=Method.choices)
@@ -159,6 +160,10 @@ class Investigation(models.Model):
     @property
     def is_complete(self):
         return bool(self.completed_at and self.root_cause.strip())
+
+    @property
+    def is_overdue(self):
+        return not self.is_complete and self.due_date < timezone.localdate()
 
 class CAPA(models.Model):
     class ActionType(models.TextChoices):

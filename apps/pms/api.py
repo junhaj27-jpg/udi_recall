@@ -1,6 +1,7 @@
 from rest_framework import serializers, viewsets
 from .models import AIAnalysisResult, CAPA, IncidentCase, Investigation, RiskAssessment
 from .permissions import PMSRolePermission
+from .services import audit
 
 class ValidatingSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
@@ -24,7 +25,7 @@ class AIResultSerializer(ValidatingSerializer):
         fields = "__all__"
         read_only_fields = ("created_by", "reviewer", "reviewed_at", "human_reviewed")
     def get_disclaimer(self, obj) -> str:
-        return "AI 분석 결과는 참고 정보이며 의료진의 진단을 대체하지 않습니다."
+        return "본 분석 결과는 의료진의 진단을 대체하지 않으며, 연구 및 업무지원을 위한 참고정보입니다."
 
 class RiskSerializer(ValidatingSerializer):
     class Meta:
@@ -48,6 +49,10 @@ class CAPASerializer(ValidatingSerializer):
 
 class BasePMSViewSet(viewsets.ModelViewSet):
     permission_classes = [PMSRolePermission]
+    def _audit_saved(self, instance, action):
+        audit(self.request.user, action, instance.__class__.__name__, instance.pk, after={"status": getattr(instance, "status", None), "case": getattr(instance, "case_id", None)})
+    def perform_update(self, serializer):
+        self._audit_saved(serializer.save(), "UPDATE")
 
 class IncidentCaseViewSet(BasePMSViewSet):
     queryset = IncidentCase.objects.select_related("device", "lot", "serial", "created_by", "risk_assessment")
@@ -56,7 +61,7 @@ class IncidentCaseViewSet(BasePMSViewSet):
     filterset_fields = ["status", "device", "received_at"]
     ordering_fields = ["case_number", "occurred_at", "received_at", "status"]
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        self._audit_saved(serializer.save(created_by=self.request.user), "CREATE")
 
 class AIResultViewSet(BasePMSViewSet):
     queryset = AIAnalysisResult.objects.select_related("case", "created_by", "reviewer").order_by("-executed_at")
@@ -65,21 +70,21 @@ class AIResultViewSet(BasePMSViewSet):
     filterset_fields = ["case", "status", "human_reviewed"]
     ordering_fields = ["executed_at", "confidence"]
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        self._audit_saved(serializer.save(created_by=self.request.user), "CREATE")
 
 class RiskViewSet(BasePMSViewSet):
     queryset = RiskAssessment.objects.select_related("case", "assessed_by")
     serializer_class = RiskSerializer
     filterset_fields = ["grade", "severity", "probability"]
     def perform_create(self, serializer):
-        serializer.save(assessed_by=self.request.user)
+        self._audit_saved(serializer.save(assessed_by=self.request.user), "CREATE")
 
 class InvestigationViewSet(BasePMSViewSet):
     queryset = Investigation.objects.select_related("case", "investigator")
     serializer_class = InvestigationSerializer
     filterset_fields = ["method", "case"]
     def perform_create(self, serializer):
-        serializer.save(investigator=self.request.user)
+        self._audit_saved(serializer.save(investigator=self.request.user), "CREATE")
 
 class CAPAViewSet(BasePMSViewSet):
     queryset = CAPA.objects.select_related("case", "assignee", "created_by").order_by("due_date")
@@ -88,4 +93,4 @@ class CAPAViewSet(BasePMSViewSet):
     filterset_fields = ["case", "status", "action_type", "assignee"]
     ordering_fields = ["due_date", "status", "created_at"]
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        self._audit_saved(serializer.save(created_by=self.request.user), "CREATE")

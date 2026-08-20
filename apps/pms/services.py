@@ -25,6 +25,8 @@ def audit(actor, action, resource, resource_id, before=None, after=None):
 @transaction.atomic
 def transition_case(case_id, new_status, actor):
     case = IncidentCase.objects.select_for_update().get(pk=case_id)
+    if actor.role not in {"RA_QA", "ADMIN"}:
+        raise ValidationError("사례 업무 단계 변경 권한이 없습니다.")
     old_status = case.status
     if new_status not in CASE_TRANSITIONS[old_status]:
         raise ValidationError(f"허용되지 않은 사례 상태 변경: {old_status} → {new_status}")
@@ -65,6 +67,8 @@ def review_ai_result(result_id, actor, comment=""):
 @transaction.atomic
 def request_capa_review(capa_id, actor):
     capa = CAPA.objects.select_for_update().get(pk=capa_id)
+    if actor.role not in {"RA_QA", "ADMIN"}:
+        raise ValidationError("CAPA 검토요청 권한이 없습니다.")
     if capa.status not in {CAPA.Status.DRAFT, CAPA.Status.REJECTED}:
         raise ValidationError("작성 또는 반려 상태에서만 검토를 요청할 수 있습니다.")
     investigation = getattr(capa.case, "investigation", None)
@@ -80,7 +84,7 @@ def request_capa_review(capa_id, actor):
 @transaction.atomic
 def decide_capa(capa_id, actor, approve, comment=""):
     capa = CAPA.objects.select_for_update().select_related("case", "created_by").get(pk=capa_id)
-    if actor.role not in {"RA_QA", "ADMIN"}:
+    if actor.role != "ADMIN":
         raise ValidationError("CAPA 승인 권한이 없습니다.")
     if capa.status != CAPA.Status.REVIEW_REQUESTED:
         raise ValidationError("검토요청 상태의 CAPA만 승인 또는 반려할 수 있습니다.")
@@ -94,4 +98,22 @@ def decide_capa(capa_id, actor, approve, comment=""):
     capa.full_clean()
     capa.save(update_fields=["status", "rejection_reason", "updated_at"])
     audit(actor, "APPROVE" if approve else "UPDATE", "CAPA", capa.pk, {"status": old}, {"status": capa.status, "decision": decision})
+    return capa
+
+@transaction.atomic
+def complete_capa(capa_id, actor, effectiveness_evaluation):
+    capa = CAPA.objects.select_for_update().get(pk=capa_id)
+    if actor.role not in {"RA_QA", "ADMIN"}:
+        raise ValidationError("CAPA 완료 권한이 없습니다.")
+    if capa.status != CAPA.Status.APPROVED:
+        raise ValidationError("승인된 CAPA만 완료할 수 있습니다.")
+    if not effectiveness_evaluation.strip():
+        raise ValidationError("완료 시 효과성 평가가 필요합니다.")
+    old = capa.status
+    capa.status = CAPA.Status.COMPLETED
+    capa.completed_at = timezone.now()
+    capa.effectiveness_evaluation = effectiveness_evaluation
+    capa.full_clean()
+    capa.save(update_fields=["status", "completed_at", "effectiveness_evaluation", "updated_at"])
+    audit(actor, "UPDATE", "CAPA", capa.pk, {"status": old}, {"status": capa.status, "completed_at": capa.completed_at.isoformat()})
     return capa
