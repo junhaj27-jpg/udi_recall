@@ -165,6 +165,10 @@ class Investigation(models.Model):
     def is_overdue(self):
         return not self.is_complete and self.due_date < timezone.localdate()
 
+    @property
+    def deadline_state(self):
+        return deadline_state(self.due_date)
+
 class CAPA(models.Model):
     class ActionType(models.TextChoices):
         CORRECTIVE = "CORRECTIVE", "시정조치"
@@ -193,6 +197,10 @@ class CAPA(models.Model):
     def is_overdue(self):
         return self.status not in {self.Status.APPROVED, self.Status.COMPLETED} and self.due_date < timezone.localdate()
 
+    @property
+    def deadline_state(self):
+        return deadline_state(self.due_date)
+
     def clean(self):
         if self.status == self.Status.REJECTED and not self.rejection_reason.strip():
             raise ValidationError({"rejection_reason": "반려 시 반려 사유가 필요합니다."})
@@ -216,6 +224,33 @@ class CAPAApproval(models.Model):
             raise ValidationError("CAPA 작성자는 본인이 작성한 CAPA를 최종 승인할 수 없습니다.")
         if self.decision == self.Decision.REJECT and not self.comment.strip():
             raise ValidationError({"comment": "반려 의견이 필요합니다."})
+
+def deadline_state(due_date, today=None):
+    today = today or timezone.localdate()
+    days = (due_date - today).days
+    if days < 0: return "OVERDUE"
+    if days == 0: return "TODAY"
+    if days <= 3: return "DUE_3"
+    if days <= 7: return "DUE_7"
+    return "NORMAL"
+
+class InAppNotification(models.Model):
+    class Milestone(models.TextChoices):
+        DUE_7="DUE_7","마감 7일 이내"
+        DUE_3="DUE_3","마감 3일 이내"
+        TODAY="TODAY","오늘 마감"
+        OVERDUE="OVERDUE","기한 초과"
+    recipient=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.CASCADE,related_name="pms_notifications")
+    task_type=models.CharField(max_length=20,choices=[("INVESTIGATION","조사"),("CAPA","CAPA"),("APPROVAL","승인")])
+    object_id=models.PositiveBigIntegerField()
+    milestone=models.CharField(max_length=12,choices=Milestone.choices)
+    title=models.CharField(max_length=200)
+    due_date=models.DateField()
+    is_read=models.BooleanField(default=False)
+    created_at=models.DateTimeField(auto_now_add=True)
+    class Meta:
+        constraints=[models.UniqueConstraint(fields=["recipient","task_type","object_id","milestone"],name="uq_pms_notification_milestone")]
+        ordering=["is_read","due_date","-created_at"]
 
 class CaseAttachment(models.Model):
     case = models.ForeignKey(IncidentCase, on_delete=models.CASCADE, related_name="attachments")

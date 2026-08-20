@@ -6,7 +6,8 @@ from django.db import IntegrityError
 from django.utils import timezone
 from apps.accounts.models import User
 from apps.audits.models import AuditLog
-from apps.pms.models import AIAnalysisResult,CAPA,CAPAApproval,CaseAttachment,IncidentCase,Investigation,PMSReport,RiskAssessment
+from apps.pms.models import AIAnalysisResult,CAPA,CAPAApproval,CaseAttachment,IncidentCase,Investigation,InAppNotification,PMSReport,RiskAssessment,deadline_state
+from apps.pms.notifications import generate_deadline_notifications
 from apps.pms.reports import generate_pms_reports
 from apps.pms.services import decide_capa,request_capa_review,transition_case
 
@@ -67,6 +68,24 @@ def test_capa_overdue(pms_data):
     capa=CAPA.objects.create(case=pms_data["case"],action_type="CORRECTIVE",assignee=pms_data["analyst"],due_date=timezone.localdate()-timedelta(days=1),action_detail="지연",created_by=pms_data["qa"])
     assert capa.is_overdue
     capa.status="COMPLETED";capa.completed_at=timezone.now();assert not capa.is_overdue
+
+@pytest.mark.django_db
+def test_deadline_states_and_notifications_are_unique(pms_data):
+    today=timezone.localdate()
+    assert deadline_state(today+timedelta(days=7),today)=="DUE_7"
+    assert deadline_state(today+timedelta(days=3),today)=="DUE_3"
+    assert deadline_state(today,today)=="TODAY"
+    assert deadline_state(today-timedelta(days=1),today)=="OVERDUE"
+    CAPA.objects.create(case=pms_data["case"],action_type="CORRECTIVE",assignee=pms_data["analyst"],due_date=today+timedelta(days=3),action_detail="알림 테스트",created_by=pms_data["qa"])
+    assert generate_deadline_notifications()==1
+    assert generate_deadline_notifications()==0
+    assert InAppNotification.objects.filter(recipient=pms_data["analyst"],milestone="DUE_3").count()==1
+
+@pytest.mark.django_db
+def test_approval_notification_is_assigned_to_admin(pms_data):
+    capa=CAPA.objects.create(case=pms_data["case"],action_type="PREVENTIVE",assignee=pms_data["analyst"],due_date=timezone.localdate(),action_detail="승인 대기",status="REVIEW_REQUESTED",created_by=pms_data["qa"])
+    generate_deadline_notifications()
+    assert InAppNotification.objects.filter(recipient=pms_data["admin"],task_type="APPROVAL",object_id=capa.pk).exists()
 
 @pytest.mark.django_db
 def test_report_version_preserved_and_audited(pms_data,settings):

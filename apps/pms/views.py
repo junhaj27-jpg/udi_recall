@@ -9,12 +9,14 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from apps.audits.models import AuditLog
 from .forms import AIResultForm,AttachmentForm,CAPAForm,DecisionForm,IncidentCaseForm,InvestigationForm,RiskAssessmentForm,TransitionForm
-from .models import CAPA, CaseAttachment, IncidentCase, PMSReport
+from .models import CAPA, CaseAttachment, IncidentCase, InAppNotification, PMSReport
+from .notifications import generate_deadline_notifications
 from .reports import generate_pms_reports
 from .services import audit,complete_capa,decide_capa,request_capa_review,transition_case
 
 @login_required
 def pms_dashboard(request):
+    generate_deadline_notifications()
     cases = IncidentCase.objects.select_related("device", "risk_assessment")
     today = timezone.localdate()
     context = {
@@ -26,10 +28,13 @@ def pms_dashboard(request):
         "pending_approvals": CAPA.objects.filter(status=CAPA.Status.REVIEW_REQUESTED).count(),
         "recent_cases": cases[:8],
         "pending_capas": CAPA.objects.filter(status=CAPA.Status.REVIEW_REQUESTED).select_related("case", "assignee")[:8],
+        "my_notifications": InAppNotification.objects.filter(recipient=request.user, is_read=False)[:10],
+        "my_investigations": request.user.investigations.filter(completed_at__isnull=True).select_related("case")[:10],
+        "my_capas": request.user.capas_assigned.exclude(status=CAPA.Status.COMPLETED).select_related("case")[:10],
         "risk_data": list(cases.values("risk_assessment__grade").annotate(count=Count("id")).order_by("risk_assessment__grade")),
         "monthly_data": [{"month": row["month"].strftime("%Y-%m"), "count": row["count"]} for row in cases.annotate(month=TruncMonth("received_at")).values("month").annotate(count=Count("id")).order_by("month")[:12]],
     }
-    return render(request, "pms/dashboard.html", context)
+    return render(request, "pms/dashboard_v2.html", context)
 
 @login_required
 def case_list(request):
