@@ -4,15 +4,16 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.db.models.functions import TruncMonth
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from apps.audits.models import AuditLog
-from .forms import AIResultForm,AttachmentForm,CAPAForm,DecisionForm,IncidentCaseForm,InvestigationForm,RiskAssessmentForm,TransitionForm
+from .forms import AIResultForm,AttachmentForm,CAPAForm,DecisionForm,IncidentCaseForm,IncidentImportForm,InvestigationForm,RiskAssessmentForm,TransitionForm
 from .models import CAPA, CaseAttachment, IncidentCase, InAppNotification, PMSReport
 from .notifications import generate_deadline_notifications
 from .reports import generate_pms_reports
 from .services import audit,complete_capa,decide_capa,request_capa_review,transition_case
+from .spreadsheets import export_workbook,import_incidents
 
 @login_required
 def pms_dashboard(request):
@@ -50,6 +51,25 @@ def case_list(request):
         cases = cases.filter(risk_assessment__grade=risk)
     page=Paginator(cases,20).get_page(request.GET.get("page"))
     return render(request, "pms/case_list.html", {"cases": page, "page_obj":page, "query": query, "status_filter": status, "risk_filter": risk, "statuses": IncidentCase.Status.choices})
+
+@login_required
+def incident_import_view(request):
+    if request.user.role not in {"RA_QA","ADMIN"}: raise Http404
+    form=IncidentImportForm(request.POST or None,request.FILES or None);results=None
+    if request.method=="POST" and form.is_valid():
+        try:
+            results=import_incidents(form.cleaned_data["file"],request.user)
+            audit(request.user,"CREATE","IncidentImport","",after={"success":sum(r["success"] for r in results),"errors":sum(not r["success"] for r in results)})
+        except ValueError as exc: form.add_error("file",str(exc))
+    return render(request,"pms/import.html",{"form":form,"results":results})
+
+@login_required
+def incident_export_view(request):
+    if request.user.role not in {"RA_QA","ADMIN"}: raise Http404
+    audit(request.user,"DOWNLOAD","IncidentExport","",after={"format":"XLSX"})
+    response=HttpResponse(export_workbook(),content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    response["Content-Disposition"]='attachment; filename="pms_export.xlsx"'
+    return response
 
 @login_required
 def case_create(request):

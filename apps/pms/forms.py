@@ -74,3 +74,6 @@ class DecisionForm(forms.Form):
 
 class TransitionForm(forms.Form):
     new_status = forms.ChoiceField(label="다음 업무 단계", choices=IncidentCase.Status.choices, widget=forms.Select(attrs={"class":"form-select"}))
+
+class IncidentImportForm(forms.Form):
+    file=forms.FileField(label="CSV 또는 XLSX 파일",widget=forms.FileInput(attrs={"class":"form-control","accept":".csv,.xlsx"}))

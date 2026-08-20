@@ -6,7 +6,7 @@ dependencies = [
   "Django>=5.0,<5.3", "djangorestframework>=3.15", "django-filter>=24.2",
   "drf-spectacular>=0.27", "psycopg[binary]>=3.1", "celery[redis]>=5.4",
   "django-environ>=0.11", "django-axes>=6.5", "python-docx>=1.1",
-  "reportlab>=4.2", "whitenoise>=6.7", "gunicorn>=22"
+  "reportlab>=4.2", "openpyxl>=3.1", "whitenoise>=6.7", "gunicorn>=22"
 ]
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-django>=4.8", "factory-boy>=3.3"]

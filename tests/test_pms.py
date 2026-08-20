@@ -10,6 +10,7 @@ from apps.pms.models import AIAnalysisResult,CAPA,CAPAApproval,CaseAttachment,In
 from apps.pms.notifications import generate_deadline_notifications
 from apps.pms.reports import generate_pms_reports
 from apps.pms.services import decide_capa,request_capa_review,transition_case
+from apps.pms.spreadsheets import import_incidents,safe_cell
 
 @pytest.fixture
 def pms_data(data):
@@ -114,3 +115,13 @@ def test_pms_api_permissions_and_validation(client,pms_data):
     assert response.status_code==201
     bad={**payload,"model_version":"1.1","confidence":"1.5000"}
     assert client.post("/api/pms/ai-results/",bad,content_type="application/json").status_code==400
+
+@pytest.mark.django_db
+def test_csv_import_partial_result_and_formula_escape(pms_data):
+    header="의료기기 모델명,LOT,시리얼번호,발생일,접수일,사건내용,환자 비식별 ID\n"
+    good=f'{pms_data["d"].model_name},{pms_data["lot"].lot_number},{pms_data["serial"].serial_number},2026-08-01T09:00:00,2026-08-01T10:00:00,가상 사례,SAFE-001\n'
+    bad=f'{pms_data["d"].model_name},,,잘못된날짜,2026-08-01T10:00:00,오류 사례,SAFE-002\n'
+    upload=SimpleUploadedFile("cases.csv",(header+good+bad).encode("utf-8-sig"),content_type="text/csv")
+    results=import_incidents(upload,pms_data["qa"])
+    assert [r["success"] for r in results]==[True,False]
+    assert safe_cell("=HYPERLINK(\"bad\")").startswith("'")
