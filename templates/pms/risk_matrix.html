@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block title %}5×5 리스크 매트릭스{% endblock %}{% block content %}
+<h1 class="h3">5×5 리스크 매트릭스</h1><p class="text-secondary">색상과 등급 텍스트를 함께 표시합니다. 칸을 선택하면 해당 사례를 조회합니다.</p>
+<div class="table-responsive"><table class="table table-bordered text-center align-middle"><thead><tr><th>심각도 ↓ / 가능성 →</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody>
+{% for row in matrix_rows %}<tr><th>{{ row.0.severity }}</th>{% for cell in row %}<td class="risk-{{ cell.grade|lower }}"><a class="d-block text-decoration-none text-reset" href="{% url 'pms-case-list' %}?severity={{ cell.severity }}&probability={{ cell.probability }}"><strong>{{ cell.grade }}</strong><br>점수 {{ cell.score }} · {{ cell.count }}건</a></td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>{% endblock %}

@@ -5,7 +5,9 @@ from apps.accounts.models import User
 from apps.devices.models import Manufacturer,MedicalDevice,DeviceIdentifier,ProductionLot,SerialNumber
 from apps.organizations.models import CustomerOrganization
 from apps.shipments.models import Shipment,ShipmentItem
-from apps.pms.models import IncidentCase,AIAnalysisResult,RiskAssessment,Investigation,CAPA,CAPAApproval
+from apps.pms.models import IncidentCase,AIAnalysisResult,RiskAssessment,Investigation,CAPA,CAPAEffectivenessEvaluation,SignalDetectionRule
+from apps.pms.services import detect_safety_signals
+from apps.recalls.models import Recall,RecallScope
 from django.utils import timezone
 from datetime import timedelta
 class Command(BaseCommand):
@@ -20,4 +22,17 @@ class Command(BaseCommand):
         RiskAssessment.objects.get_or_create(case=case,defaults={"severity":4,"probability":3,"rationale":"성능 저하가 임상 의사결정에 영향을 줄 가능성이 있어 고위험으로 평가","assessed_by":users["RA_QA"]})
         Investigation.objects.get_or_create(case=case,defaults={"investigator":users["ANALYST"],"investigation_detail":"가상 입력 분포와 학습 데이터 분포 차이를 분석","root_cause":"특정 촬영 프로토콜의 데이터 분포 변화","method":"FIVE_WHY","analysis_data":{"why1":"분할 오차 증가","why2":"입력 대비 저하","why3":"촬영 프로토콜 변화"},"evidence_summary":"가상 검증 데이터 재평가 결과","completed_at":timezone.now()})
         capa,_=CAPA.objects.get_or_create(case=case,action_type="CORRECTIVE",defaults={"assignee":users["ANALYST"],"due_date":timezone.localdate()+timedelta(days=14),"action_detail":"프로토콜별 정규화 및 재검증 데이터셋 적용","status":"REVIEW_REQUESTED","created_by":users["RA_QA"]})
+        # 동일 LOT 반복사례 3건과 시그널·후속 CAPA·리콜 검토를 포함한 완전 비식별 데모 흐름
+        cases=[case]
+        for index in (2,3):
+            demo,_=IncidentCase.objects.get_or_create(case_number=f"PMS-DEMO-2026-00{index}",defaults={"occurred_at":timezone.now()-timedelta(days=10-index),"received_at":timezone.now()-timedelta(days=9-index),"device":d,"lot":lot,"event_type":"FLOW_INTERRUPTION","description":f"동일 LOT 반복 이상사례 {index}","patient_pseudonym":f"DEMO-PSEUDO-00{index}","created_by":users["STAFF"]})
+            cases.append(demo)
+        case.event_type="FLOW_INTERRUPTION";case.save(update_fields=["event_type"])
+        SignalDetectionRule.objects.get_or_create(name="동일 기기·LOT·유형 30일 3건",defaults={"window_days":30,"threshold":3,"created_by":users["ADMIN"]})
+        signals=detect_safety_signals(users["ADMIN"])
+        follow_up,_=CAPA.objects.get_or_create(case=case,action_type="PREVENTIVE",defaults={"assignee":users["ANALYST"],"due_date":timezone.localdate()+timedelta(days=30),"action_detail":"효과성 실패에 따른 추가 재발방지 CAPA","created_by":users["RA_QA"]})
+        CAPAEffectivenessEvaluation.objects.get_or_create(capa=capa,defaults={"scheduled_date":timezone.localdate(),"evaluator":users["RA_QA"],"method":"동일 LOT 재발률 확인","result":"INEFFECTIVE","evidence":"가상 재발 사례 확인","evaluated_at":timezone.now(),"follow_up_capa":follow_up})
+        if signals:
+            recall,_=Recall.objects.get_or_create(title="DEMO-LOT-2601 리콜 검토",defaults={"reason":"동일 LOT 반복 이상사례 시그널","risk_class":"II","status":"REVIEW","start_date":timezone.localdate(),"created_by":users["RA_QA"],"source_case":case,"source_signal":signals[0]})
+            RecallScope.objects.get_or_create(recall=recall,defaults={"udi":udi,"lot":lot})
         self.stdout.write(self.style.SUCCESS("UDI·PMS 데모 데이터 생성 완료"))

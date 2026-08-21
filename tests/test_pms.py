@@ -6,10 +6,12 @@ from django.db import IntegrityError
 from django.utils import timezone
 from apps.accounts.models import User
 from apps.audits.models import AuditLog
-from apps.pms.models import AIAnalysisResult,CAPA,CAPAApproval,CaseAttachment,IncidentCase,Investigation,InAppNotification,PMSReport,RiskAssessment,deadline_state
+from apps.pms.models import AIAnalysisResult,CAPA,CAPAApproval,CAPAEffectivenessEvaluation,CaseAttachment,IncidentCase,Investigation,InAppNotification,PMSReport,RiskAssessment,SafetySignal,SignalDetectionRule,deadline_state
 from apps.pms.notifications import generate_deadline_notifications
 from apps.pms.reports import generate_pms_reports
-from apps.pms.services import decide_capa,request_capa_review,transition_case
+from apps.pms.services import decide_capa,detect_safety_signals,request_capa_review,transition_case
+from apps.recalls.models import Recall
+from apps.recalls.services import approve_recall
 from apps.pms.spreadsheets import import_incidents,safe_cell
 
 @pytest.fixture
@@ -125,3 +127,31 @@ def test_csv_import_partial_result_and_formula_escape(pms_data):
     results=import_incidents(upload,pms_data["qa"])
     assert [r["success"] for r in results]==[True,False]
     assert safe_cell("=HYPERLINK(\"bad\")").startswith("'")
+
+@pytest.mark.django_db
+def test_repeated_lot_events_create_signal_and_priority_notification(pms_data):
+    case=pms_data["case"]; case.event_type="FLOW_INTERRUPTION"; case.save(update_fields=["event_type"])
+    for i in range(2):
+        IncidentCase.objects.create(occurred_at=timezone.now()-timedelta(days=i),device=pms_data["d"],lot=pms_data["lot"],event_type="FLOW_INTERRUPTION",description="반복",patient_pseudonym=f"SAFE-{i}",created_by=pms_data["staff"])
+    SignalDetectionRule.objects.create(name="30일 3건",window_days=30,threshold=3,created_by=pms_data["admin"])
+    signals=detect_safety_signals(pms_data["admin"])
+    assert len(signals)==1 and signals[0].count_30d==3
+    first=generate_deadline_notifications(); second=generate_deadline_notifications()
+    assert first>=2 and second==0
+    assert InAppNotification.objects.filter(task_type="RECALL_REVIEW",milestone="PRIORITY").exists()
+
+@pytest.mark.django_db
+def test_non_admin_cannot_approve_recall(pms_data):
+    recall=Recall.objects.create(title="검토",reason="반복",risk_class="II",created_by=pms_data["qa"])
+    with pytest.raises(ValidationError): approve_recall(recall.pk,"APPROVAL",pms_data["staff"])
+
+@pytest.mark.django_db
+def test_completed_capa_effectiveness_blocks_close_and_report_snapshot_is_preserved(pms_data,settings):
+    case=pms_data["case"]; case.status="REPORTED"; case.save(update_fields=["status"])
+    capa=CAPA.objects.create(case=case,action_type="CORRECTIVE",assignee=pms_data["analyst"],due_date=timezone.localdate(),action_detail="완료",status="COMPLETED",completed_at=timezone.now(),created_by=pms_data["qa"])
+    with pytest.raises(ValidationError): transition_case(case.pk,"CLOSED",pms_data["admin"])
+    CAPAEffectivenessEvaluation.objects.create(capa=capa,scheduled_date=timezone.localdate(),evaluator=pms_data["qa"],method="재발 확인",result="EFFECTIVE",evaluated_at=timezone.now())
+    settings.MEDIA_ROOT=settings.BASE_DIR/"media"/"test"
+    reports=generate_pms_reports(case.pk,pms_data["qa"],report_type=PMSReport.Type.CAPA)
+    original=reports[0].snapshot.copy(); case.description="변경된 사건"; case.save(update_fields=["description"]); reports[0].refresh_from_db()
+    assert reports[0].snapshot==original and reports[0].report_type=="CAPA"

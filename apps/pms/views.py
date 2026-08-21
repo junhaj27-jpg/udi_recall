@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from apps.audits.models import AuditLog
 from .forms import AIResultForm,AttachmentForm,CAPAForm,DecisionForm,IncidentCaseForm,IncidentImportForm,InvestigationForm,RiskAssessmentForm,TransitionForm
-from .models import CAPA, CaseAttachment, IncidentCase, InAppNotification, PMSReport
+from .models import CAPA, CaseAttachment, IncidentCase, InAppNotification, PMSReport, RiskAssessment
 from .notifications import generate_deadline_notifications
 from .reports import generate_pms_reports
 from .services import audit,complete_capa,decide_capa,request_capa_review,transition_case
@@ -44,13 +44,33 @@ def case_list(request):
     status = request.GET.get("status", "").strip()
     risk = request.GET.get("risk", "").strip()
     if query:
-        cases = cases.filter(Q(case_number__icontains=query) | Q(device__name__icontains=query) | Q(lot__lot_number__icontains=query) | Q(serial__serial_number__icontains=query))
+        cases = cases.filter(Q(case_number__icontains=query) | Q(device__name__icontains=query) | Q(device__identifiers__udi_di__icontains=query) | Q(lot__lot_number__icontains=query) | Q(serial__serial_number__icontains=query) | Q(investigation__investigator__username__icontains=query) | Q(capas__assignee__username__icontains=query)).distinct()
     if status:
         cases = cases.filter(status=status)
     if risk:
         cases = cases.filter(risk_assessment__grade=risk)
+    if request.GET.get("severity"): cases=cases.filter(risk_assessment__severity=request.GET["severity"])
+    if request.GET.get("probability"): cases=cases.filter(risk_assessment__probability=request.GET["probability"])
     page=Paginator(cases,20).get_page(request.GET.get("page"))
     return render(request, "pms/case_list.html", {"cases": page, "page_obj":page, "query": query, "status_filter": status, "risk_filter": risk, "statuses": IncidentCase.Status.choices})
+
+@login_required
+def risk_matrix(request):
+    counts={(r["severity"],r["probability"]):r["count"] for r in RiskAssessment.objects.values("severity","probability").annotate(count=Count("id"))}; rows=[]
+    for severity in range(5,0,-1):
+        rows.append([{"severity":severity,"probability":p,"score":severity*p,"grade":RiskAssessment.grade_for_score(severity*p),"count":counts.get((severity,p),0)} for p in range(1,6)])
+    return render(request,"pms/risk_matrix.html",{"matrix_rows":rows})
+
+@login_required
+def notification_center(request):
+    generate_deadline_notifications(); return render(request,"pms/notifications.html",{"notifications":request.user.pms_notifications.all()[:100]})
+
+@login_required
+def notification_read(request,pk=None):
+    if request.method!="POST": raise Http404
+    qs=request.user.pms_notifications.all()
+    if pk is not None: qs=qs.filter(pk=pk)
+    qs.update(is_read=True); return redirect("pms-notifications")
 
 @login_required
 def incident_import_view(request):

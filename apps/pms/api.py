@@ -1,5 +1,5 @@
 from rest_framework import serializers, viewsets
-from .models import AIAnalysisResult, CAPA, IncidentCase, Investigation, RiskAssessment
+from .models import AIAnalysisResult, CAPA, CAPAEffectivenessEvaluation, IncidentCase, Investigation, RiskAssessment, SafetySignal, SignalDetectionRule
 from .permissions import PMSRolePermission
 from .services import audit
 
@@ -94,3 +94,20 @@ class CAPAViewSet(BasePMSViewSet):
     ordering_fields = ["due_date", "status", "created_at"]
     def perform_create(self, serializer):
         self._audit_saved(serializer.save(created_by=self.request.user), "CREATE")
+
+class EffectivenessSerializer(ValidatingSerializer):
+    is_complete=serializers.BooleanField(read_only=True)
+    class Meta: model=CAPAEffectivenessEvaluation; fields="__all__"
+class SignalRuleSerializer(ValidatingSerializer):
+    class Meta: model=SignalDetectionRule; fields="__all__"; read_only_fields=("created_by",)
+class SafetySignalSerializer(serializers.ModelSerializer):
+    device_name=serializers.CharField(source="device.name",read_only=True); lot_number=serializers.CharField(source="lot.lot_number",read_only=True)
+    class Meta: model=SafetySignal; fields="__all__"
+class EffectivenessViewSet(BasePMSViewSet):
+    queryset=CAPAEffectivenessEvaluation.objects.select_related("capa__case","evaluator","follow_up_capa"); serializer_class=EffectivenessSerializer; filterset_fields=["capa","result","evaluator"]
+class SignalRuleViewSet(BasePMSViewSet):
+    queryset=SignalDetectionRule.objects.all(); serializer_class=SignalRuleSerializer; filterset_fields=["is_active","window_days"]
+    def perform_create(self,serializer): self._audit_saved(serializer.save(created_by=self.request.user),"CREATE")
+class SafetySignalViewSet(BasePMSViewSet):
+    queryset=SafetySignal.objects.select_related("rule","device","lot","reviewed_by"); serializer_class=SafetySignalSerializer
+    search_fields=["device__name","device__identifiers__udi_di","lot__lot_number","event_type"]; filterset_fields=["status","device","lot","event_type"]
