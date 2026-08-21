@@ -41,6 +41,8 @@ class IncidentCase(models.Model):
         CLOSED = "CLOSED", "종료"
 
     case_number = models.CharField(max_length=40, unique=True, editable=False)
+    event_type = models.CharField(max_length=100, default="OTHER", db_index=True)
+    is_draft = models.BooleanField(default=False)
     occurred_at = models.DateTimeField()
     received_at = models.DateTimeField(default=timezone.now)
     device = models.ForeignKey(MedicalDevice, on_delete=models.PROTECT, related_name="pms_cases")
@@ -64,6 +66,8 @@ class IncidentCase(models.Model):
 
     def clean(self):
         errors = {}
+        if self.occurred_at and self.received_at and self.occurred_at > self.received_at:
+            errors["occurred_at"] = "발생일은 접수일보다 늦을 수 없습니다."
         if self.lot_id and self.lot.device_id != self.device_id:
             errors["lot"] = "LOT가 선택한 의료기기에 속하지 않습니다."
         if self.serial_id and (not self.lot_id or self.serial.lot_id != self.lot_id):
@@ -225,6 +229,26 @@ class CAPAApproval(models.Model):
         if self.decision == self.Decision.REJECT and not self.comment.strip():
             raise ValidationError({"comment": "반려 의견이 필요합니다."})
 
+class CAPAEffectivenessEvaluation(models.Model):
+    class Result(models.TextChoices): EFFECTIVE="EFFECTIVE","효과 있음"; PARTIAL="PARTIAL","부분 효과"; INEFFECTIVE="INEFFECTIVE","효과 없음"
+    capa=models.ForeignKey(CAPA,on_delete=models.PROTECT,related_name="effectiveness_checks")
+    scheduled_date=models.DateField(); evaluator=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name="capa_effectiveness_checks")
+    method=models.TextField(); result=models.CharField(max_length=12,choices=Result.choices,blank=True); evidence=models.TextField(blank=True); evaluated_at=models.DateTimeField(null=True,blank=True)
+    follow_up_capa=models.ForeignKey(CAPA,on_delete=models.PROTECT,null=True,blank=True,related_name="source_effectiveness_checks")
+    reopen_investigation=models.BooleanField(default=False); created_at=models.DateTimeField(auto_now_add=True)
+    @property
+    def is_complete(self): return bool(self.result and self.evaluated_at)
+    def clean(self):
+        if self.result==self.Result.INEFFECTIVE and not (self.follow_up_capa_id or self.reopen_investigation): raise ValidationError("효과 없음이면 추가 CAPA 또는 재조사가 필요합니다.")
+
+class SignalDetectionRule(models.Model):
+    name=models.CharField(max_length=120,unique=True); window_days=models.PositiveIntegerField(default=30); threshold=models.PositiveIntegerField(default=3); is_active=models.BooleanField(default=True); created_by=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT)
+
+class SafetySignal(models.Model):
+    class Status(models.TextChoices): CANDIDATE="CANDIDATE","검토 후보"; CONFIRMED="CONFIRMED","확정"; DISMISSED="DISMISSED","해제"
+    rule=models.ForeignKey(SignalDetectionRule,on_delete=models.PROTECT,related_name="signals"); device=models.ForeignKey(MedicalDevice,on_delete=models.PROTECT,related_name="safety_signals"); lot=models.ForeignKey(ProductionLot,on_delete=models.PROTECT,null=True,blank=True,related_name="safety_signals"); event_type=models.CharField(max_length=100); count_30d=models.PositiveIntegerField(default=0); count_90d=models.PositiveIntegerField(default=0); count_365d=models.PositiveIntegerField(default=0); status=models.CharField(max_length=12,choices=Status.choices,default=Status.CANDIDATE); detected_at=models.DateTimeField(auto_now=True); reviewed_by=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="signals_reviewed")
+    class Meta: constraints=[models.UniqueConstraint(fields=["rule","device","lot","event_type"],name="uq_signal_rule_scope")]
+
 def deadline_state(due_date, today=None):
     today = today or timezone.localdate()
     days = (due_date - today).days
@@ -236,12 +260,13 @@ def deadline_state(due_date, today=None):
 
 class InAppNotification(models.Model):
     class Milestone(models.TextChoices):
+        PRIORITY="PRIORITY","우선 검토"
         DUE_7="DUE_7","마감 7일 이내"
         DUE_3="DUE_3","마감 3일 이내"
         TODAY="TODAY","오늘 마감"
         OVERDUE="OVERDUE","기한 초과"
     recipient=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.CASCADE,related_name="pms_notifications")
-    task_type=models.CharField(max_length=20,choices=[("INVESTIGATION","조사"),("CAPA","CAPA"),("APPROVAL","승인")])
+    task_type=models.CharField(max_length=20,choices=[("INVESTIGATION","조사"),("CAPA","CAPA"),("APPROVAL","승인"),("HIGH_RISK","고위험 사례"),("RECALL_REVIEW","리콜 검토")])
     object_id=models.PositiveBigIntegerField()
     milestone=models.CharField(max_length=12,choices=Milestone.choices)
     title=models.CharField(max_length=200)
@@ -266,6 +291,7 @@ class CaseAttachment(models.Model):
         super().save(*args, **kwargs)
 
 class PMSReport(models.Model):
+    class Type(models.TextChoices): INCIDENT="INCIDENT","이상사례 보고서"; CAPA="CAPA","CAPA 보고서"; RECALL_REVIEW="RECALL_REVIEW","리콜 검토 보고서"
     class Format(models.TextChoices):
         DOCX = "DOCX", "DOCX"
         PDF = "PDF", "PDF"
@@ -274,14 +300,18 @@ class PMSReport(models.Model):
         FINAL = "FINAL", "최종"
 
     case = models.ForeignKey(IncidentCase, on_delete=models.PROTECT, related_name="reports")
+    report_type=models.CharField(max_length=20,choices=Type.choices,default=Type.INCIDENT)
     report_number = models.CharField(max_length=60, unique=True)
     version = models.PositiveIntegerField()
     format = models.CharField(max_length=5, choices=Format.choices)
     document_status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
     file = models.FileField(upload_to=report_upload_path)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="pms_reports_created")
+    reviewer=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="pms_reports_reviewed")
+    approver=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="pms_reports_approved")
+    snapshot=models.JSONField(default=dict); revision_history=models.JSONField(default=list)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["case", "version", "format"], name="uq_pms_report_version_format")]
+        constraints = [models.UniqueConstraint(fields=["case", "report_type", "version", "format"], name="uq_pms_report_type_version_format")]
         ordering = ["-version", "format"]

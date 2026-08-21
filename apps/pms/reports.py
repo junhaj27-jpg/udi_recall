@@ -72,13 +72,14 @@ def _pdf_bytes(context, version):
     return output.getvalue()
 
 @transaction.atomic
-def generate_pms_reports(case_id, actor, document_status=PMSReport.Status.DRAFT):
+def generate_pms_reports(case_id, actor, document_status=PMSReport.Status.DRAFT, report_type=PMSReport.Type.INCIDENT, reviewer=None, approver=None):
     case = IncidentCase.objects.select_for_update().select_related("device", "lot", "serial").get(pk=case_id)
-    next_version = (case.reports.order_by("-version").values_list("version", flat=True).first() or 0) + 1
+    next_version = (case.reports.filter(report_type=report_type).order_by("-version").values_list("version", flat=True).first() or 0) + 1
     context = report_context(case)
+    snapshot={"case_number":case.case_number,"status":case.status,"event_type":case.event_type,"device":str(case.device),"lot":str(case.lot or ""),"serial":str(case.serial or ""),"risk":({"score":context["risk"].score,"grade":context["risk"].grade} if context["risk"] else None),"capas":[{"id":c.pk,"type":c.action_type,"status":c.status,"detail":c.action_detail} for c in context["capas"]],"generated_at":timezone.now().isoformat()}
     created = []
     for report_format, extension, generator in [(PMSReport.Format.DOCX, "docx", _docx_bytes), (PMSReport.Format.PDF, "pdf", _pdf_bytes)]:
-        report = PMSReport(case=case, report_number=f"{case.case_number}-R{next_version}-{report_format}", version=next_version, format=report_format, document_status=document_status, created_by=actor)
+        report = PMSReport(case=case, report_type=report_type, report_number=f"{case.case_number}-{report_type}-R{next_version}-{report_format}", version=next_version, format=report_format, document_status=document_status, created_by=actor, reviewer=reviewer, approver=approver, snapshot=snapshot, revision_history=[{"version":next_version,"created_at":timezone.now().isoformat(),"created_by":actor.username}])
         report.file.save(f"{case.case_number}_v{next_version}.{extension}", ContentFile(generator(context, next_version)), save=False)
         report.save()
         created.append(report)

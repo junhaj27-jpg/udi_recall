@@ -31,6 +31,7 @@ def transition_recall(recall_id,new_status,actor):
     return recall
 @transaction.atomic
 def approve_recall(recall_id,kind,actor,comment=""):
+    if getattr(actor,"role",None)!="ADMIN": raise ValidationError("관리자만 리콜을 승인할 수 있습니다.")
     recall=Recall.objects.select_for_update().get(pk=recall_id)
     approval=Approval(recall=recall,kind=kind,approver=actor,comment=comment); approval.full_clean(); approval.save()
     AuditLog.objects.create(actor=actor,action="APPROVE",resource_type="Recall",resource_id=str(recall.pk),after={"kind":kind,"at":timezone.now().isoformat()})

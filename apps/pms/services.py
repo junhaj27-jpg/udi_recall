@@ -1,8 +1,9 @@
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from datetime import timedelta
+from django.db import models, transaction
 from django.utils import timezone
 from apps.audits.models import AuditLog
-from .models import AIAnalysisResult, CAPA, CAPAApproval, IncidentCase
+from .models import AIAnalysisResult, CAPA, CAPAApproval, IncidentCase, SafetySignal, SignalDetectionRule
 
 CASE_TRANSITIONS = {
     IncidentCase.Status.RECEIVED: {IncidentCase.Status.REVIEW},
@@ -44,6 +45,9 @@ def transition_case(case_id, new_status, actor):
             has_admin = CAPAApproval.objects.filter(capa__case=case, decision=CAPAApproval.Decision.APPROVE, approver__role="ADMIN").exists()
             if not has_admin:
                 raise ValidationError("고위험 사례 종료에는 관리자 승인이 필요합니다.")
+        incomplete = case.capas.filter(status=CAPA.Status.COMPLETED, effectiveness_checks__isnull=True).exists() or case.capas.filter(status=CAPA.Status.COMPLETED, effectiveness_checks__evaluated_at__isnull=True).exists()
+        if incomplete:
+            raise ValidationError("필수 CAPA 효과성 평가를 완료한 후 종료할 수 있습니다.")
     case.status = new_status
     case.save(update_fields=["status", "updated_at"])
     audit(actor, "UPDATE", "IncidentCase", case.pk, {"status": old_status}, {"status": new_status})
@@ -80,6 +84,18 @@ def request_capa_review(capa_id, actor):
     capa.save(update_fields=["status", "rejection_reason", "updated_at"])
     audit(actor, "UPDATE", "CAPA", capa.pk, {"status": old}, {"status": capa.status})
     return capa
+
+@transaction.atomic
+def detect_safety_signals(actor=None):
+    now=timezone.now();created=[]
+    for rule in SignalDetectionRule.objects.filter(is_active=True):
+        groups=(IncidentCase.objects.filter(occurred_at__gte=now-timedelta(days=rule.window_days)).values("device_id","lot_id","event_type").annotate(total=models.Count("id")).filter(total__gte=rule.threshold))
+        for group in groups:
+            base=IncidentCase.objects.filter(device_id=group["device_id"],lot_id=group["lot_id"],event_type=group["event_type"])
+            signal,_=SafetySignal.objects.update_or_create(rule=rule,device_id=group["device_id"],lot_id=group["lot_id"],event_type=group["event_type"],defaults={"count_30d":base.filter(occurred_at__gte=now-timedelta(days=30)).count(),"count_90d":base.filter(occurred_at__gte=now-timedelta(days=90)).count(),"count_365d":base.filter(occurred_at__gte=now-timedelta(days=365)).count()})
+            created.append(signal)
+    if actor: audit(actor,"CREATE","SafetySignal","batch",after={"count":len(created)})
+    return created
 
 @transaction.atomic
 def decide_capa(capa_id, actor, approve, comment=""):
